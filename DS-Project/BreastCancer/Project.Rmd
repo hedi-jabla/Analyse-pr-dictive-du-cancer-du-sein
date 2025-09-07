@@ -1,0 +1,342 @@
+---
+title: "Rapport de Classification des Tumeurs"
+author: "Tlili Achref & Jebla Hedi"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    latex_engine: xelatex
+  html_document:
+    toc: true
+    toc_depth: '3'
+    df_print: paged
+fontsize: 11pt
+geometry: a4paper, margin=1in
+---
+
+# Introduction
+Ce rapport explore un jeu de données relatif au diagnostic du cancer du sein. Nous présentons une analyse descriptive approfondie, suivie d'une modélisation prédictive basée sur différents algorithmes d'apprentissage automatique. Le but est de fournir des insights exploitables pour distinguer les tumeurs bénignes des tumeurs malignes.
+
+#  Collecte des données
+Dans cette section, nous détaillons la provenance des données utilisées dans l'analyse, ainsi que les ressources scientifiques ayant inspiré l'approche méthodologique. Le jeu de données a été obtenu sur **Kaggle**, et des articles pertinents ont enrichi la stratégie d'augmentation des données.
+
+Lien de la base :https://www.kaggle.com/code/nancyalaswad90/analysis-breast-cancer-prediction-dataset
+
+Lien de blog scientifique :https://cancerquebec.ca/information-sur-le-cancer
+
+
+##  Importation des bibliothèques nécessaires et inspection des données
+Nous commençons par charger les bibliothèques essentielles pour l’analyse, suivies d’une inspection initiale des données pour évaluer leur structure, leur taille et les résumés statistiques.
+
+```{r}
+# Load necessary libraries
+#install.packages("pdftools")
+library(corrplot)
+library(caTools)
+library(ggplot2)
+library(readxl)
+library(dplyr)
+library(pdftools)
+library(corrplot)
+library(caTools)
+library(ggplot2)
+library(readxl)
+library(dplyr)
+library(rpart)
+library(rpart.plot)
+
+# Chargement de Dataset
+dataset <- read_excel("C:\\Users\\tlili\\OneDrive\\Documents\\fac\\Mastère\\Atelier stats avec R\\DS-Project\\Data\\Cancer_de_sein_update_15_10_24.xlsx")
+
+# Inspecter la Dataset
+str(dataset)
+dim(dataset)
+summary(dataset)
+```
+## Apercu et visualisation des données
+Cette partie fournit un résumé initial du jeu de données, accompagné de visualisations permettant de mieux comprendre la répartition des diagnostics et les relations entre les variables.
+
+###  Décompte et fréquence des diagnostics
+Nous examinons la répartition des diagnostics en termes de fréquence et de proportions. Ces analyses permettent de mieux comprendre l’équilibre des classes dans les données.
+```{r}
+
+
+# Analyse des données - décompte et fréquence des diagnostics
+diagnostic_freq <- dataset %>% count(diagnostic) %>% 
+  mutate(perc_dx = round(n / nrow(dataset) * 100, 2))
+
+# Diagramme circulaire pour la fréquence des diagnostics
+diagnostic_prop <- prop.table(table(dataset$diagnostic)) * 100
+colors <- terrain.colors(2)
+pielabels <- sprintf("%s - %3.1f%%", names(diagnostic_prop), diagnostic_prop)
+pie(diagnostic_prop, labels = pielabels, clockwise = TRUE, col = colors, border = "gainsboro",
+    radius = 0.8, cex = 0.8, main = "Fréquence des diagnostics de cancer")
+legend(1, .4, legend = names(diagnostic_prop), cex = 0.7, fill = colors)
+```
+ 
+###  Matrice de corrélation
+Une matrice de corrélation est générée pour explorer les relations linéaires entre les variables numériques. Cela permet d’identifier les variables fortement corrélées, utiles dans la modélisation.
+
+```{r}
+
+# Matrice de corrélation pour les données numériques
+numeric_data <- dataset %>% select(where(is.numeric))
+correlation_matrix <- cor(numeric_data)
+corrplot(correlation_matrix, order = "hclust", tl.cex = 0.7)
+
+```
+
+### Visualisation des métriques des tumeurs
+Nous utilisons des visualisations comme des boîtes à moustaches, des diagrammes de densité et des histogrammes pour examiner la distribution des principales métriques des tumeurs, en fonction de leur diagnostic.
+```{r}
+# Visualisation des métriques des tumeurs en fonction du statut diagnostique
+metrics <- c("`rayon moyen`", "`aire moyenne`", "`concavité moyenne`")
+for (metric in metrics) {
+  plot <- ggplot(dataset, aes_string(x = "diagnostic", y = metric)) + 
+    geom_boxplot(fill = "yellow") + 
+    ggtitle(paste("Distribution du", metric, "selon le statut diagnostique"))
+  print(plot)  # Explicitly print each plot
+}
+
+```
+
+**Graphiques supplémentaires**
+
+```{r, echo=FALSE}
+
+# Graphiques de densité et d'histogrammes pour d'autres métriques
+ggplot(dataset, aes(x = `texture moyenne`, fill = as.factor(diagnostic))) + 
+  geom_density(alpha = 0.4) + 
+  ggtitle("Moyenne de la texture pour les tumeurs bénignes vs malignes")
+ggplot(dataset, aes(x = `concavité moyenne`, fill = diagnostic)) + 
+  geom_histogram(binwidth = 10) + 
+  ggtitle("Concavité Moyenne pour les tumeurs bénignes vs malignes")
+
+```
+
+
+# Prétraitement des données
+Cette partie détaille les étapes de préparation des données, telles que le nettoyage, la gestion des valeurs manquantes et la normalisation, afin de les rendre exploitables pour l'analyse.
+
+## Data Augmentation
+Après avoir consulté des articles scientifiques, nous avons établi un ensemble de relations entre les données afin d'ajouter une nouvelle colonne intitulée "Effets Secondaires" en utilisant python.
+
+### Règles
+Un tableau présente les conditions associées à chaque traitement et les effets secondaires qui en résultent.
+```{r}
+library(knitr)
+
+# Créer les données pour le tableau
+traitement <- c("Chirurgie", "Radiothérapie", "Radiothérapie", 
+                "Chimiothérapie", "Chimiothérapie", 
+                "Hormonothérapie", "Hormonothérapie")
+effet_courant <- c("Douleur", "Fatigue", "Fatigue", 
+                   "Nausées", "Nausées", 
+                   "Bouffées de chaleur", "Bouffées de chaleur")
+condition <- c("Durée du Traitement > 5 mois", 
+               "Texture moyenne > 15", "Périmètre moyen > 120", 
+               "Aire moyenne > 1000", "Compacité moyenne > 0.2", 
+               "Concavité moyenne > 0.2", "Durée du Traitement < 4 mois")
+effet_ajoute <- c("Fatigue", "Rougeurs cutanées", "Irritations", 
+                  "Perte de cheveux", "Anémie", 
+                  "Douleurs articulaires", "Insomnie")
+
+# Fusionner les données dans un data frame
+tableau <- data.frame(
+  Traitement = traitement,
+  `Effet secondaire courant` = effet_courant,
+  `Condition supplémentaire` = condition,
+  `Effet secondaire ajouté` = effet_ajoute
+)
+
+# Afficher le tableau formaté
+kable(tableau, caption = "Règles pour les effets secondaires")
+```
+
+### Partie Python
+Un script Python est utilisé pour appliquer ces règles au jeu de données, démontrant la flexibilité dans l’intégration de plusieurs outils d’analyse.
+```{python}
+import pandas as pd
+
+# Charger le fichier Excel
+#file_path = 'Cancer_de_sein_last_update_3.xlsx'  
+#df = pd.read_excel(file_path)
+
+"""# Enlever la chaîne "mois", nettoyer les espaces, remplacer les virgules par des points, et convertir en float
+# Enlever "mois"
+df['Durée du Traitement'] = df['Durée du Traitement'].str.replace('mois', '')  
+# Enlever les espaces inutiles
+df['Durée du Traitement'] = df['Durée du Traitement'].str.strip()
+# Remplacer les virgules par des points
+df['Durée du Traitement'] = df['Durée du Traitement'].str.replace(',', '.')
+# Convertir en float
+df['Durée du Traitement'] = df['Durée du Traitement'].astype(float)  """
+
+# Fonction pour appliquer les règles de traitement
+def appliquer_regles(row):
+    effets_secondaires = []
+    
+    traitement = row['Traitement Reçu']
+    duree_traitement = row['Durée du Traitement']
+    texture_moyenne = row['texture moyenne']
+    perimetre_moyen = row['périmètre moyen']
+    aire_moyenne = row['aire moyenne']
+    compacite_moyenne = row['compacité moyenne']
+    concavite_moyenne = row['concavité moyenne']
+
+    # Règles pour Chirurgie
+    if 'Chirurgie' in traitement:
+        effets_secondaires.append('Douleur')
+        if duree_traitement > 5:
+            effets_secondaires.append('Fatigue')
+
+    # Règles pour Radiothérapie
+    elif 'Radiothérapie'in traitement :
+        effets_secondaires.append('Fatigue')
+        if texture_moyenne > 15:
+            effets_secondaires.append('Rougeurs cutanées')
+        if perimetre_moyen > 120:
+            effets_secondaires.append('Irritations')
+
+    # Règles pour Chimiothérapie
+    elif 'Chimiothérapie'in traitement :
+        effets_secondaires.append('Nausées')
+        if aire_moyenne > 1000:
+            effets_secondaires.append('Perte de cheveux')
+        if compacite_moyenne > 0.2:
+            effets_secondaires.append('Anémie')
+
+    # Règles pour Hormonothérapie
+    elif 'Hormonothérapie'in traitement :
+        effets_secondaires.append('Bouffées de chaleur')
+        if concavite_moyenne > 0.2:
+            effets_secondaires.append('Douleurs articulaires')
+        if duree_traitement < 4:
+            effets_secondaires.append('Insomnie')
+
+    # Joindre tous les effets secondaires en une seule chaîne de texte
+    return ', '.join(effets_secondaires)
+
+# Appliquer les règles à chaque ligne du dataframe
+#df['Effets Secondaires'] = df.apply(appliquer_regles, axis=1)
+
+# Sauvegarder le fichier modifié
+#df.to_excel('Cancer_de_sein_update_15_10_24.xlsx', index=False)
+
+print("Traitement terminé. Le fichier modifié a été sauvegardé sous le nom 'Cancer_de_sein_update_15_10_24.xlsx'.")
+
+```
+
+## Re-codage de la variable 'diagnostic'
+La variable diagnostic est transformée en une variable binaire pour simplifier l’interprétation et l’apprentissage par les modèles.
+
+```{r}
+
+# Re-coder 'diagnostic' en une variable binaire avec les valeurs 0 et 1
+dataset$diagnostic <- factor(dataset$diagnostic, levels = c("B", "M"), labels = c(0, 1))
+```
+##  Division des données en ensembles d'entraînement et de test
+Dans cette section, nous divisons les données en deux ensembles distincts : un ensemble d'entraînement pour la modélisation et un ensemble de test pour l'évaluation des performances du modèle.
+
+```{r}
+# Division des données en ensembles d'entraînement (70%) et de test (30%)
+set.seed(123)
+split <- sample.split(dataset$diagnostic, SplitRatio = 0.7)
+training_set <- subset(dataset, split == TRUE)
+test_set <- subset(dataset, split == FALSE)
+
+
+```
+##  Normalisation des données
+Dans cette section, nous appliquons la normalisation des données afin d'assurer que toutes les variables aient des échelles similaires, ce qui est essentiel pour améliorer la performance des modèles d'apprentissage automatique.
+```{r}
+
+# Fonction de normalisation pour les ensembles d'entraînement et de test
+scale_numeric <- function(data) {
+  data %>% mutate(across(where(is.numeric), scale))
+}
+training_set <- scale_numeric(training_set)
+test_set <- scale_numeric(test_set)
+
+```
+# Modélisation
+Dans cette section, nous construisons et entraînons différents modèles d'apprentissage automatique sur l'ensemble d'entraînement pour prédire les résultats en fonction des données disponibles.
+
+## Modèle de régression logistique
+Nous appliquons un modèle de régression logistique pour prédire la probabilité d'appartenance à une classe en fonction des variables explicatives, en évaluant sa performance sur l'ensemble de test.
+```{r}
+
+# REG 
+# Création de modèle
+reg <- glm(diagnostic ~ ., family = quasibinomial(), data = training_set, control = list(maxit = 100))
+summary(reg)
+
+# Prédiction et evaluation
+# Faire une prédiction
+prob_pred <- predict(reg, type = "response", newdata = test_set[-2])
+y_pred <- ifelse(prob_pred > 0.5, 1, 0)
+
+# Créer une table de confusion
+#tab <- table(test_set$diagnostic, y_pred)  # Option 1
+confusion_matrix <- table(test_set$diagnostic, y_pred)  # Option 1
+cat("Confusion Matrix:\n")
+print(confusion_matrix)
+
+# Calculer l'accuracy et l'erreur
+acc <- sum(diag(confusion_matrix)) / sum(confusion_matrix)
+err <- 1 - acc
+
+cat("Accuracy:", acc, "\nError:", err)
+precision <- confusion_matrix[2, 2] / sum(confusion_matrix[, 2])
+cat("Precision:", precision, "\n")
+recall <- confusion_matrix[2, 2] / sum(confusion_matrix[2, ])
+cat("Recall (Sensibilité):", recall, "\n")
+specificity <- confusion_matrix[1, 1] / sum(confusion_matrix[1, ])
+cat("Specificity:", specificity, "\n")
+f1_score <- 2 * ((precision * recall) / (precision + recall))
+cat("F1-Score:", f1_score, "\n")
+
+```
+## Modèle d'arbre de décision
+Dans cette section, nous utilisons un modèle d'arbre de décision pour classifier les données en fonction de différentes variables, tout en visualisant l'arbre pour mieux comprendre les règles de décision.
+```{r}
+
+# Ajuster le modèle d'arbre de décision
+tree_model <- rpart(diagnostic ~ ., data = training_set, method = "class")
+rpart.plot(tree_model, type = 3, extra = 104, under = TRUE, varlen = 0, faclen = 0,
+           box.palette = "RdBu", main = "Decision Tree for Tumor Classification")
+
+# Prédire sur l'ensemble de test
+y_pred_tree <- predict(tree_model, newdata = test_set, type = "class")
+
+# Matrice de confusion et calcul de l'accuracy
+confusion_matrix <- table(test_set$diagnostic, y_pred_tree)
+cat("Confusion Matrix:\n")
+print(confusion_matrix)
+accuracy <- sum(diag(confusion_matrix)) / sum(confusion_matrix)
+err <- 1 - acc
+
+cat("Accuracy:", acc, "\nError:", err)
+precision <- confusion_matrix[2, 2] / sum(confusion_matrix[, 2])
+cat("Precision:", precision, "\n")
+recall <- confusion_matrix[2, 2] / sum(confusion_matrix[2, ])
+cat("Recall (Sensibilité):", recall, "\n")
+specificity <- confusion_matrix[1, 1] / sum(confusion_matrix[1, ])
+cat("Specificity:", specificity, "\n")
+f1_score <- 2 * ((precision * recall) / (precision + recall))
+cat("F1-Score:", f1_score, "\n")
+
+
+
+#tinytex::install_tinytex(force = TRUE)
+#tinytex::is_tinytex()
+#tinytex::tlmgr_update()
+
+```
+# Conclusion
+Dans cette analyse, nous avons exploré les données de diagnostic du cancer du sein, effectué des visualisations et appliqué des modèles de régression logistique et d'arbre de décision. Les performances des modèles ont été évaluées en utilisant des métriques telles que l'accuracy, la précision, le rappel et le score F1
+
+
+
